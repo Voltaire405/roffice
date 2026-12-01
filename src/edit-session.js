@@ -139,6 +139,15 @@ function createEditSessions({ redis, pool, sendCommand, saveToTenant, jwtSecret,
     await redis.del(`key:${key}`, `file:${session.fileToken}`);
   }
 
+  // No se propaga para no romper el callback; si ningún status 1 posterior confirma, la asignación vence en el plazo corto.
+  async function confirmConnection(key, session) {
+    try {
+      await pool.confirm(docRefOf(session.tenant, session.docId), key);
+    } catch (err) {
+      logger.warn("Callback", "No se pudo confirmar la conexión del editor", { key, error: err.message });
+    }
+  }
+
   async function dropUser({ docRef, key, instanceUrl }, userId) {
     try {
       const { body } = await sendCommand(instanceUrl, { c: "drop", key, users: [userId] });
@@ -183,7 +192,7 @@ function createEditSessions({ redis, pool, sendCommand, saveToTenant, jwtSecret,
     try {
       // Quien se une a una sesión abierta debe recibir la misma key aunque un forcesave
       // ya haya cambiado la versión en el storage; si no, OnlyOffice abre otra sesión.
-      // ponytail: una edición externa del documento con la sesión abierta no rota la key hasta status 2/4 o el TTL de 24 h.
+      // ponytail: una edición externa del documento con la sesión abierta no rota la key hasta status 2/4 o el vencimiento de la asignación.
       const { instanceUrl, publicUrl, documentKey: key, joined } = await pool.assign(docRef, documentKey(docRef, version));
 
       let session = await getJson(`key:${key}`);
@@ -269,7 +278,7 @@ function createEditSessions({ redis, pool, sendCommand, saveToTenant, jwtSecret,
 
   /**
    * Procesa un callback ya verificado de OnlyOffice:
-   * 2 - listo para guardar (todos cerraron) · 4 - cerrado sin cambios · 6 - forcesave.
+   * 1 - un editor se conectó o desconectó · 2 - listo para guardar (todos cerraron) · 4 - cerrado sin cambios · 6 - forcesave.
    * Un guardado fallido lanza save_failed y conserva la sesión para que OnlyOffice reintente.
    */
   async function handleCallback({ status, key, url, users }) {
@@ -279,6 +288,7 @@ function createEditSessions({ redis, pool, sendCommand, saveToTenant, jwtSecret,
       logger.warn("Callback", "Sin sesión para la key", { key });
       return;
     }
+    if (status === 1) await confirmConnection(key, session);
 
     try {
       if (status === 2 || status === 6) {

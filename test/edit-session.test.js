@@ -26,7 +26,7 @@ async function setup(t, { maxDocsPerUser = 1 } = {}) {
     relatedUrl: "http://roffice-publico/related",
     maxDocsPerUser,
   });
-  return { sessions, commands, saves, failSaves };
+  return { sessions, commands, saves, failSaves, redis };
 }
 
 const request = (docId, user = { id: "u1", name: "Ana" }, version = "v1") => ({
@@ -127,6 +127,17 @@ test("un editor que se reconecta tras el status 4 guarda sus cambios", async (t)
   await sessions.handleCallback({ status: 2, key, url: "http://oo/final" });
 
   assert.deepStrictEqual(saves, [{ docId: "a.xlsx", url: "http://oo/final" }]);
+});
+
+test("la asignación de un documento sin editor conectado no dura 24 h hasta el callback status 1", async (t) => {
+  const { sessions, redis } = await setup(t);
+  const assignmentTtl = () => redis.ttl(`doc:${TENANT}:a.docx`);
+  const { config } = await openTab(sessions, request("a.docx"));
+  await openTab(sessions, request("a.docx"));
+  assert.ok((await assignmentTtl()) <= 60 * 5);
+
+  await sessions.handleCallback({ status: 1, key: config.document.key, users: ["u1"] });
+  assert.ok((await assignmentTtl()) > 60 * 60 * 23);
 });
 
 test("un guardado fallido lanza save_failed y conserva la sesión", async (t) => {
